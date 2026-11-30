@@ -19,6 +19,7 @@ import { loadRazorpayScript } from './razorpay';
 import {
   cancelSubscription,
   createCheckout,
+  downloadInvoicePdf,
   fetchInvoices,
   fetchPaymentMode,
   fetchPlans,
@@ -136,6 +137,15 @@ function BillingPageContent() {
       load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to void invoice');
+    }
+  }
+
+  async function onDownloadInvoice(id: string) {
+    setError(null);
+    try {
+      await downloadInvoicePdf(id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to download invoice');
     }
   }
 
@@ -284,6 +294,16 @@ function BillingPageContent() {
                     key: 'status',
                     header: 'Status',
                     render: (inv) => <Badge tone={INVOICE_STATUS_TONE[inv.status] ?? 'neutral'}>{inv.status}</Badge>,
+                  },
+                  {
+                    key: 'download',
+                    header: '',
+                    render: (inv) => (
+                      <Button size="sm" variant="secondary" onClick={() => onDownloadInvoice(inv.id)}>
+                        Download
+                      </Button>
+                    ),
+                    className: 'text-right',
                   },
                   ...(canManage
                     ? [

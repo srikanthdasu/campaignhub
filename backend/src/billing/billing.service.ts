@@ -6,6 +6,7 @@ import { RazorpayService } from './razorpay.service.js';
 import { SubscribeDto } from './dto/subscribe.dto.js';
 import { ConfirmCheckoutDto } from './dto/confirm-checkout.dto.js';
 import { GST_RATE, PLANS } from './billing.constants.js';
+import { renderInvoicePdf } from './invoice-pdf.js';
 import { InvoiceStatus, Role, SubscriptionPlan, SubscriptionStatus } from '../generated/prisma/client.js';
 
 // Invoice.amount/gstAmount are Prisma Decimal (see schema.prisma) so GST math never accumulates
@@ -289,6 +290,34 @@ export class BillingService {
       throw new NotFoundException('Invoice not found');
     }
     return invoice;
+  }
+
+  async getInvoicePdf(agencyId: string, invoiceId: string): Promise<Buffer> {
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      include: { agency: true, subscription: true },
+    });
+    if (!invoice || invoice.agencyId !== agencyId) {
+      throw new NotFoundException('Invoice not found');
+    }
+
+    const planName = invoice.subscription
+      ? (PLANS.find((p) => p.plan === invoice.subscription!.plan)?.name ?? invoice.subscription.plan)
+      : null;
+
+    return renderInvoicePdf({
+      invoiceId: invoice.id,
+      issuedAt: invoice.issuedAt,
+      status: invoice.status,
+      currency: invoice.currency,
+      amount: Number(invoice.amount),
+      gstAmount: Number(invoice.gstAmount),
+      buyerName: invoice.agency.name,
+      buyerGstNumber: invoice.gstNumber,
+      planName,
+      billingCycle: invoice.subscription?.billingCycle ?? null,
+      paymentProviderRef: invoice.paymentProviderRef,
+    });
   }
 
   /**

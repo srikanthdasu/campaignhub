@@ -50,3 +50,13 @@ export function refundInvoice(id: string) {
 export function voidInvoice(id: string) {
   return api.post(`/billing/invoices/${id}/void`);
 }
+
+export async function downloadInvoicePdf(id: string) {
+  const blob = await api.getBlob(`/billing/invoices/${id}/pdf`);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `invoice-${id}.pdf`;
+  a.click();
+  URL.revokeObjectURL(url);
+}

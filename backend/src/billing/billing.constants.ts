@@ -2,6 +2,14 @@ import { SubscriptionPlan } from '../generated/prisma/client.js';
 
 export const GST_RATE = 0.18;
 
+// Printed on every invoice PDF as the issuing seller. gstin is null because the business isn't
+// GST-registered yet — shown honestly on the document rather than omitted, so this never reads
+// as a GST-compliant tax invoice it isn't.
+export const INVOICE_SELLER = {
+  name: 'SreeMa Tech Hub',
+  gstin: null as string | null,
+};
+
 export interface PlanDefinition {
   plan: SubscriptionPlan;
   name: string;

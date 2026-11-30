@@ -1,4 +1,17 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Req,
+  StreamableFile,
+  UseGuards,
+} from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { BillingService } from './billing.service.js';
@@ -38,6 +51,16 @@ export class BillingController {
   @Roles(...CAN_VIEW)
   listInvoices(@CurrentUser() user: AuthenticatedUser) {
     return this.billingService.listInvoices(user.agencyId!);
+  }
+
+  @Get('invoices/:id/pdf')
+  @Roles(...CAN_VIEW)
+  @Header('Content-Type', 'application/pdf')
+  async getInvoicePdf(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    const pdf = await this.billingService.getInvoicePdf(user.agencyId!, id);
+    return new StreamableFile(pdf, {
+      disposition: `attachment; filename="invoice-${id}.pdf"`,
+    });
   }
 
   @Post('checkout')

@@ -363,6 +363,72 @@ describe('BillingService.cancel', () => {
   });
 });
 
+describe('BillingService.getInvoicePdf', () => {
+  it('renders a real PDF buffer for an invoice with a linked subscription', async () => {
+    const { service } = buildService({
+      invoice: {
+        id: 'inv-1',
+        agencyId: 'agency-1',
+        status: InvoiceStatus.PAID,
+        currency: 'INR',
+        amount: 999,
+        gstAmount: 179.82,
+        gstNumber: null,
+        issuedAt: new Date('2026-09-01'),
+        paymentProviderRef: 'pay_1',
+        agency: { name: 'Upshift Services' },
+        subscription: { plan: SubscriptionPlan.STARTER, billingCycle: 'MONTHLY' },
+      },
+    });
+
+    const pdf = await service.getInvoicePdf('agency-1', 'inv-1');
+
+    expect(Buffer.isBuffer(pdf)).toBe(true);
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+  });
+
+  it('renders a PDF even when the invoice has no linked subscription', async () => {
+    const { service } = buildService({
+      invoice: {
+        id: 'inv-1',
+        agencyId: 'agency-1',
+        status: InvoiceStatus.PAID,
+        currency: 'INR',
+        amount: 999,
+        gstAmount: 0,
+        gstNumber: null,
+        issuedAt: new Date('2026-09-01'),
+        paymentProviderRef: null,
+        agency: { name: 'Upshift Services' },
+        subscription: null,
+      },
+    });
+
+    const pdf = await service.getInvoicePdf('agency-1', 'inv-1');
+
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+  });
+
+  it('rejects an invoice that belongs to a different agency', async () => {
+    const { service } = buildService({
+      invoice: {
+        id: 'inv-1',
+        agencyId: 'other-agency',
+        agency: { name: 'Someone Else' },
+        subscription: null,
+      },
+    });
+
+    await expect(service.getInvoicePdf('agency-1', 'inv-1')).rejects.toThrow('Invoice not found');
+  });
+
+  it('rejects when the invoice does not exist', async () => {
+    const { service } = buildService({ invoice: null });
+
+    await expect(service.getInvoicePdf('agency-1', 'missing')).rejects.toThrow('Invoice not found');
+  });
+});
+
 describe('BillingService.refundInvoice (§21 InvoiceStatus terminal state)', () => {
   it('refunds via Razorpay and marks the invoice REFUNDED', async () => {
     const { service, prisma, audit, razorpay, notifications } = buildService();

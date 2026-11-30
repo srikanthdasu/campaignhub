@@ -139,6 +139,29 @@ async function upload<T>(path: string, formData: FormData, isRetry = false): Pro
   return body as T;
 }
 
+// For binary responses (e.g. a generated PDF) where request()'s res.text()-then-JSON.parse body
+// handling would corrupt the bytes — same auth/credentials/401-refresh-retry behavior as request().
+async function getBlob(path: string, isRetry = false): Promise<Blob> {
+  const res = await fetch(`${API_URL}${path}`, {
+    credentials: 'include',
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+  });
+
+  if (res.status === 401 && !isRetry) {
+    const session = await refreshSession();
+    if (session) return getBlob(path, true);
+  }
+
+  if (!res.ok) {
+    const body = await parseBody(res);
+    const rawMessage = body && (body.message ?? body.error);
+    const message = (Array.isArray(rawMessage) ? rawMessage.join(', ') : rawMessage) || res.statusText;
+    throw new ApiError(res.status, message);
+  }
+
+  return res.blob();
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body }),
@@ -146,5 +169,6 @@ export const api = {
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   upload,
+  getBlob,
   refreshSession,
 };
