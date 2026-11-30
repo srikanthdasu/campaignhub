@@ -5,6 +5,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { RazorpayService } from './razorpay.service.js';
 import { SubscribeDto } from './dto/subscribe.dto.js';
 import { ConfirmCheckoutDto } from './dto/confirm-checkout.dto.js';
+import { GrantManualSubscriptionDto } from './dto/grant-manual-subscription.dto.js';
 import { GST_RATE, PLANS } from './billing.constants.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
 import { InvoiceStatus, Role, SubscriptionPlan, SubscriptionStatus } from '../generated/prisma/client.js';
@@ -41,6 +42,16 @@ interface RazorpayWebhookPayload {
 // invoice.create() call could ever hit (id is an auto-generated UUID).
 function isUniqueConstraintViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
+}
+
+// Subscription.billingCycle is normally just "MONTHLY"/"YEARLY" from the real checkout flow;
+// grantManualSubscription below stamps this pattern instead so getInvoicePdf can reconstruct the
+// list-price-vs-discount breakdown later without a dedicated schema column for it.
+const MANUAL_OFFER_PATTERN = /^MANUAL_(\d+)_MONTHS$/;
+
+function parseManualOfferMonths(billingCycle: string | undefined | null): number | null {
+  const match = billingCycle ? MANUAL_OFFER_PATTERN.exec(billingCycle) : null;
+  return match ? Number(match[1]) : null;
 }
 
 function resolvePlanAmount(dto: { plan: string; billingCycle: 'MONTHLY' | 'YEARLY' }) {
@@ -300,24 +311,116 @@ export class BillingService {
     if (!invoice || invoice.agencyId !== agencyId) {
       throw new NotFoundException('Invoice not found');
     }
+    return this.buildInvoicePdf(invoice);
+  }
 
-    const planName = invoice.subscription
-      ? (PLANS.find((p) => p.plan === invoice.subscription!.plan)?.name ?? invoice.subscription.plan)
-      : null;
+  /**
+   * SUPER_ADMIN only (enforced at the controller) -- same rendering as getInvoicePdf, but without
+   * the agencyId ownership check, so a platform operator can hand a customer their invoice PDF
+   * directly (e.g. over WhatsApp/email) without waiting for that customer to log in and download
+   * it themselves. Deliberately a separate method rather than an optional-agencyId parameter on
+   * getInvoicePdf, so the regular (non-admin) code path can never accidentally skip that check.
+   */
+  async getInvoicePdfAsAdmin(invoiceId: string): Promise<Buffer> {
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      include: { agency: true, subscription: true },
+    });
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found');
+    }
+    return this.buildInvoicePdf(invoice);
+  }
+
+  private buildInvoicePdf(invoice: {
+    id: string;
+    issuedAt: Date;
+    status: InvoiceStatus;
+    currency: string;
+    amount: unknown;
+    gstAmount: unknown;
+    gstNumber: string | null;
+    paymentProviderRef: string | null;
+    agency: { name: string };
+    subscription: { plan: SubscriptionPlan; billingCycle: string } | null;
+  }): Promise<Buffer> {
+    const planDef = invoice.subscription ? PLANS.find((p) => p.plan === invoice.subscription!.plan) : undefined;
+    const planName = planDef?.name ?? invoice.subscription?.plan ?? null;
+
+    const amount = Number(invoice.amount);
+    const months = parseManualOfferMonths(invoice.subscription?.billingCycle);
+    const offer =
+      months && planDef?.priceMonthlyInr
+        ? {
+            subtotal: planDef.priceMonthlyInr * months,
+            discount: Math.max(planDef.priceMonthlyInr * months - amount, 0),
+            label: `${months} Month${months === 1 ? '' : 's'}`,
+          }
+        : undefined;
 
     return renderInvoicePdf({
       invoiceId: invoice.id,
       issuedAt: invoice.issuedAt,
       status: invoice.status,
       currency: invoice.currency,
-      amount: Number(invoice.amount),
+      amount,
       gstAmount: Number(invoice.gstAmount),
       buyerName: invoice.agency.name,
       buyerGstNumber: invoice.gstNumber,
       planName,
       billingCycle: invoice.subscription?.billingCycle ?? null,
       paymentProviderRef: invoice.paymentProviderRef,
+      offer,
     });
+  }
+
+  /**
+   * SUPER_ADMIN only (enforced at the controller) -- for a payment that arrived outside Razorpay
+   * entirely (a direct bank/UPI transfer), grants the *named* agency (not the caller's own) a
+   * subscription and records a matching invoice. paymentProviderRef is left null rather than a
+   * fabricated Razorpay id, so refundInvoice's existing "no associated payment to refund" check
+   * correctly refuses to attempt a Razorpay refund against a payment Razorpay never saw.
+   */
+  async grantManualSubscription(actorId: string, dto: GrantManualSubscriptionDto) {
+    const agency = await this.prisma.agency.findFirst({
+      where: { name: { equals: dto.agencyName, mode: 'insensitive' } },
+    });
+    if (!agency) {
+      throw new NotFoundException(`No agency found matching "${dto.agencyName}"`);
+    }
+
+    const startDate = new Date(dto.startDate);
+    const currentPeriodEnd = new Date(startDate);
+    currentPeriodEnd.setMonth(currentPeriodEnd.getMonth() + dto.months);
+    const billingCycle = `MANUAL_${dto.months}_MONTHS`;
+
+    const subscription = await this.prisma.subscription.upsert({
+      where: { agencyId: agency.id },
+      create: { agencyId: agency.id, plan: dto.plan, status: SubscriptionStatus.ACTIVE, billingCycle, currentPeriodEnd },
+      update: { plan: dto.plan, status: SubscriptionStatus.ACTIVE, billingCycle, currentPeriodEnd },
+    });
+
+    const invoice = await this.prisma.invoice.create({
+      data: {
+        agencyId: agency.id,
+        subscriptionId: subscription.id,
+        amount: dto.amount,
+        gstAmount: 0,
+        currency: 'INR',
+        status: InvoiceStatus.PAID,
+        issuedAt: startDate,
+      },
+    });
+
+    await this.audit.log({
+      userId: actorId,
+      action: 'SUBSCRIPTION_MANUALLY_GRANTED',
+      entityType: 'agency',
+      entityId: agency.id,
+      metadata: { plan: dto.plan, months: dto.months, amount: dto.amount, invoiceId: invoice.id },
+    });
+
+    return { agencyId: agency.id, subscriptionId: subscription.id, invoice: invoiceToPlainNumbers(invoice) };
   }
 
   /**

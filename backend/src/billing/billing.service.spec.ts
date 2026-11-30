@@ -19,9 +19,13 @@ function buildService(
     existingInvoice?: any;
     invoice?: any;
     keyId?: string;
+    agency?: any;
   } = {},
 ) {
   const prisma = {
+    agency: {
+      findFirst: vi.fn(() => Promise.resolve('agency' in overrides ? overrides.agency : { id: 'agency-2', name: 'Upshift Services' })),
+    },
     subscription: {
       findUnique: vi.fn(() => Promise.resolve(overrides.existingSubscription ?? null)),
       upsert: vi.fn((args: any) => Promise.resolve({ id: 'sub-1', agencyId: 'agency-1', ...args.create })),
@@ -426,6 +430,117 @@ describe('BillingService.getInvoicePdf', () => {
     const { service } = buildService({ invoice: null });
 
     await expect(service.getInvoicePdf('agency-1', 'missing')).rejects.toThrow('Invoice not found');
+  });
+});
+
+describe('BillingService.grantManualSubscription', () => {
+  it('grants the named agency a subscription and records a PAID invoice with no payment reference', async () => {
+    const { service, prisma, audit } = buildService();
+
+    const result = await service.grantManualSubscription('super-admin-1', {
+      agencyName: 'Upshift Services',
+      plan: SubscriptionPlan.STARTER,
+      months: 6,
+      amount: 5000,
+      startDate: '2026-11-06',
+    });
+
+    expect(prisma.agency.findFirst).toHaveBeenCalledWith({
+      where: { name: { equals: 'Upshift Services', mode: 'insensitive' } },
+    });
+    expect(prisma.subscription.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { agencyId: 'agency-2' },
+        create: expect.objectContaining({
+          agencyId: 'agency-2',
+          plan: SubscriptionPlan.STARTER,
+          billingCycle: 'MANUAL_6_MONTHS',
+        }),
+      }),
+    );
+    expect(prisma.invoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        agencyId: 'agency-2',
+        amount: 5000,
+        gstAmount: 0,
+        currency: 'INR',
+        status: InvoiceStatus.PAID,
+      }),
+    });
+    const createCallData = (prisma.invoice.create as any).mock.calls[0][0].data;
+    expect(createCallData.paymentProviderRef).toBeUndefined();
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SUBSCRIPTION_MANUALLY_GRANTED', entityId: 'agency-2' }),
+    );
+    expect(result.agencyId).toBe('agency-2');
+  });
+
+  it('rejects when no agency matches the given name', async () => {
+    const { service } = buildService({ agency: null });
+
+    await expect(
+      service.grantManualSubscription('super-admin-1', {
+        agencyName: 'Nonexistent Co',
+        plan: SubscriptionPlan.STARTER,
+        months: 6,
+        amount: 5000,
+        startDate: '2026-11-06',
+      }),
+    ).rejects.toThrow('No agency found matching "Nonexistent Co"');
+  });
+});
+
+describe('BillingService.getInvoicePdfAsAdmin', () => {
+  it('renders a PDF for an invoice belonging to a different agency than the caller (no ownership check)', async () => {
+    const { service } = buildService({
+      invoice: {
+        id: 'inv-1',
+        agencyId: 'some-other-agency',
+        status: InvoiceStatus.PAID,
+        currency: 'INR',
+        amount: 5000,
+        gstAmount: 0,
+        gstNumber: null,
+        issuedAt: new Date('2026-11-06'),
+        paymentProviderRef: null,
+        agency: { name: 'Upshift Services' },
+        subscription: { plan: SubscriptionPlan.STARTER, billingCycle: 'MANUAL_6_MONTHS' },
+      },
+    });
+
+    const pdf = await service.getInvoicePdfAsAdmin('inv-1');
+
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+  });
+
+  it('rejects when the invoice does not exist', async () => {
+    const { service } = buildService({ invoice: null });
+
+    await expect(service.getInvoicePdfAsAdmin('missing')).rejects.toThrow('Invoice not found');
+  });
+});
+
+describe('BillingService.getInvoicePdf offer breakdown', () => {
+  it('computes a list-price-vs-discount breakdown for a manually granted multi-month subscription', async () => {
+    const { service } = buildService({
+      invoice: {
+        id: 'inv-1',
+        agencyId: 'agency-1',
+        status: InvoiceStatus.PAID,
+        currency: 'INR',
+        amount: 5000,
+        gstAmount: 0,
+        gstNumber: null,
+        issuedAt: new Date('2026-11-06'),
+        paymentProviderRef: null,
+        agency: { name: 'Upshift Services' },
+        subscription: { plan: SubscriptionPlan.STARTER, billingCycle: 'MANUAL_6_MONTHS' },
+      },
+    });
+
+    const pdf = await service.getInvoicePdf('agency-1', 'inv-1');
+
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
   });
 });
 

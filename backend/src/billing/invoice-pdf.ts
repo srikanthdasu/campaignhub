@@ -13,6 +13,9 @@ export interface InvoicePdfData {
   planName: string | null;
   billingCycle: string | null;
   paymentProviderRef: string | null;
+  // Set only for a manually-granted multi-month offer (see BillingService.grantManualSubscription)
+  // so the PDF can show the discount transparently instead of just the final charged amount.
+  offer?: { subtotal: number; discount: number; label: string };
 }
 
 export function renderInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
@@ -43,9 +46,11 @@ export function renderInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
     doc.text(`GSTIN: ${data.buyerGstNumber ?? 'Not provided'}`);
     doc.moveDown(1);
 
-    const description = data.planName
-      ? `${data.planName} subscription${data.billingCycle ? ` (${data.billingCycle})` : ''}`
-      : 'Subscription charge';
+    const description = data.offer
+      ? `${data.planName ?? 'Subscription'} — ${data.offer.label}`
+      : data.planName
+        ? `${data.planName} subscription${data.billingCycle ? ` (${data.billingCycle})` : ''}`
+        : 'Subscription charge';
 
     const tableTop = doc.y;
     doc.fontSize(10).fillColor('#000');
@@ -54,9 +59,21 @@ export function renderInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
     doc.moveTo(50, tableTop + 18).lineTo(545, tableTop + 18).strokeColor('#ccc').stroke();
 
     let rowY = tableTop + 26;
-    doc.text(description, 50, rowY, { width: 300 });
-    doc.text(formatMoney(data.amount, data.currency), 400, rowY, { width: 120, align: 'right' });
-    rowY += 20;
+
+    if (data.offer) {
+      doc.text(description, 50, rowY, { width: 300 });
+      doc.text(formatMoney(data.offer.subtotal, data.currency), 400, rowY, { width: 120, align: 'right' });
+      rowY += 20;
+      if (data.offer.discount > 0) {
+        doc.text('Offer discount', 50, rowY, { width: 300 });
+        doc.text(`-${formatMoney(data.offer.discount, data.currency)}`, 400, rowY, { width: 120, align: 'right' });
+        rowY += 20;
+      }
+    } else {
+      doc.text(description, 50, rowY, { width: 300 });
+      doc.text(formatMoney(data.amount, data.currency), 400, rowY, { width: 120, align: 'right' });
+      rowY += 20;
+    }
 
     if (data.gstAmount > 0) {
       doc.text('GST', 50, rowY, { width: 300 });
